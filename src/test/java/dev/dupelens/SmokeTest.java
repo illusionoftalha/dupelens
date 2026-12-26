@@ -67,7 +67,7 @@ public final class SmokeTest {
             check(report.contains("2 files"), "group file count");
             check(!report.contains("<script") && !report.contains("src=\"http"), "offline report");
             List<String> iterationWarnings = new ArrayList<>();
-            FileVisitor<Path> visitor = Main.scanVisitor(root, List.of(), new TreeMap<>(),
+            FileVisitor<Path> visitor = Main.scanVisitor(root, List.of(), List.of(), new TreeMap<>(),
                     iterationWarnings, new HashSet<>(), new long[]{0});
             Path failedDirectory = root.resolve("unreadable");
             check(visitor.postVisitDirectory(failedDirectory, new java.io.IOException("input/output error"))
@@ -139,6 +139,34 @@ public final class SmokeTest {
             check(invalidArguments.exitCode() != 0, "invalid arguments should make CLI exit nonzero");
             check(Arrays.equals(Files.readAllBytes(firstInput), inputBytes), "first scanned file must remain unchanged");
             check(Arrays.equals(Files.readAllBytes(secondInput), inputBytes), "second scanned file must remain unchanged");
+            Path globRoot = Files.createDirectory(root.resolve("glob fixtures"));
+            for (String name : List.of("root.tmp", "nested/a.tmp", "nested/deep/b.tmp", "nested/deep/c.TMP",
+                    "old backups/a.txt", "nested/old backups/b.txt", "copy 1.txt", "copy 10.txt", "literal[1]")) {
+                Path file = globRoot.resolve(name);
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, "same");
+            }
+            check(Main.scan(globRoot).files() == 9, "no globs by default");
+            Path globReport = root.resolve("globs.html");
+            CliResult globbed = runCli(globRoot.toString(), "--exclude-glob", "**/*.tmp",
+                    "--exclude-glob", "old backups", "--exclude-glob", "copy ?.txt",
+                    "--exclude-glob", "literal[1]", "--html", globReport.toString());
+            check(globbed.exitCode() == 0 && globbed.output().contains("Scanned 3 files")
+                    && globbed.output().contains("3 copies"), "glob counts: " + globbed.output());
+            String globHtml = Files.readString(globReport);
+            check(globHtml.contains("copy 10.txt") && globHtml.contains("c.TMP") && globHtml.contains("b.txt")
+                    && !globHtml.contains("a.txt") && !globHtml.contains(".tmp"), "root-relative glob report");
+            check(!new Main.Glob("*.tmp").matches(Path.of("nested/a.tmp")), "* crossed a separator");
+            check(new Main.Glob("**/a/**/b?").matches(Path.of("x/a/y/z/b1")), "multiple **");
+            for (String bad : List.of("", " ", "/path", "C:/abs", "a\\b", "a//b", "./dir", "dir/..",
+                    "dir/", "a**", "**b", "***")) {
+                try {
+                    Main.options(new String[] {globRoot.toString(), "--exclude-glob", bad}, true);
+                    throw new AssertionError("accepted glob: " + bad);
+                } catch (IllegalArgumentException expected) {}
+            }
+            check(runCli(globRoot.toString(), "--exclude-glob").exitCode() != 0, "missing glob accepted");
+
             Path excludedInput = Files.createDirectory(root.resolve("exclusion fixtures"));
             for (String name : List.of("keep.txt", "copy.txt", ".git/hidden.txt", "nested/.git/hidden.txt",
                     "node_modules/package.txt", "nested/cache/hidden.txt", "cache/keep.txt", "nested/cache2/keep.txt")) {

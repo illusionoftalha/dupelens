@@ -108,7 +108,27 @@ java -jar dupelens-1.3.0.jar "/path/to/folder" --exclude .git --exclude node_mod
 java -jar dupelens-review-1.3.0.jar "/path/to/folder" --exclude "old backups" --exclude projects/cache
 ```
 
-A single folder name matches at any depth. A multi-component path matches from the scan root; both slash styles are accepted. Matching follows the platform's path case rules. Excluded subtrees do not appear in counts, reports, or review selections. No folders are excluded by default, and the explicitly selected scan root is always scanned. Exclusions apply to folders, not individual files; wildcards, absolute paths, and `.` or `..` segments are rejected.
+A single folder name matches at any depth. A multi-component path matches from the scan root; both slash styles are accepted. Matching follows the platform's path case rules. Excluded subtrees do not appear in counts, reports, or review selections. No folders are excluded by default, and the explicitly selected scan root is always scanned. The literal `--exclude` option applies only to folders and rejects wildcards, absolute paths, and `.` or `..` segments.
+
+### Skip files and directories by pattern (unreleased)
+
+Use the locally built JARs for this option. Quote patterns so your shell passes them through unchanged.
+
+```sh
+java -jar target/dupelens.jar photos --exclude-glob "**/*.tmp" --exclude-glob "old backups" --html report.html
+java -jar target/dupelens-review.jar photos --exclude .git --exclude-glob "exports/copy ?.jpg"
+```
+
+Each `--exclude-glob` matches the entire path relative to the scan root, case-sensitively on every platform.
+Use `/` between components, including on Windows. A matching directory skips its entire subtree. Matching files
+are omitted before counting and hashing, so they cannot appear in duplicate groups, reports or review selections.
+
+- `*.tmp` matches only at the root. Within a name, `*` matches zero or more characters and `?` matches one.
+- A whole `**` component matches zero or more path components. For example, `**/*.tmp` includes root and nested matches.
+- Other characters such as brackets are literal. Blank patterns, backslashes, colons, absolute paths, empty components,
+  `.`, `..` and embedded double stars such as `a**b` are rejected before the scan.
+
+Repeat either exclusion option as needed. Any match skips the entry.
 
 ## How it works
 
@@ -123,7 +143,7 @@ In browser review, the backend accepts only IDs from the current session, checks
 - Space estimates measure redundant logical bytes. Compression, deduplication, snapshots, filesystem allocation, and Trash retention affect actual free space.
 - File metadata grows with file count, although stream buffers are bounded. Empty files may form zero-space groups.
 - Reports and logs contain full local paths. Review before sharing; keep live review URLs private.
-- Image similarity, wildcard exclusion patterns, scan cancellation, and persistent logs are not implemented.
+- Image similarity, scan cancellation, and persistent logs are not implemented.
 
 Read the [architecture](docs/architecture.md) for implementation details and [security policy](.github/SECURITY.md) for reporting and boundaries.
 

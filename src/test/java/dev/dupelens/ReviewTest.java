@@ -143,8 +143,10 @@ public final class ReviewTest {
         try (Fixture f = new Fixture()) {
             Path excluded = Files.createDirectories(f.root.resolve("node_modules"));
             Files.writeString(excluded.resolve("excluded-copy.txt"), "same");
-            Main.Options options = Main.options(new String[] {f.root.toString(), "--exclude", "node_modules"}, false);
-            Main.Scan filtered = Main.scan(options.directory(), options.exclusions());
+            Files.writeString(f.root.resolve("ignored.tmp"), "same");
+            Main.Options options = Main.options(new String[] {f.root.toString(), "--exclude", "node_modules",
+                    "--exclude-glob", "**/*.tmp"}, false);
+            Main.Scan filtered = Main.scan(options.directory(), options.exclusions(), options.globs());
             check(filtered.files() == 3 && filtered.groups().get(0).files().size() == 3,
                     "review scan must exclude selected folders");
             try (Review review = new Review(filtered, new Review.Trash() {
@@ -153,7 +155,8 @@ public final class ReviewTest {
             })) {
                 var page = HttpClient.newHttpClient().send(HttpRequest.newBuilder(review.uri()).GET().build(),
                         HttpResponse.BodyHandlers.ofString());
-                check(page.statusCode() == 200 && !page.body().contains("excluded-copy.txt"),
+                check(page.statusCode() == 200 && !page.body().contains("excluded-copy.txt")
+                                && !page.body().contains("ignored.tmp"),
                         "excluded copies must not appear in browser review");
                 rejected(() -> review.moveSelected(List.of("0:3")), "excluded copy received a selectable ID");
             }
