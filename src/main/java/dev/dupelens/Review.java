@@ -95,13 +95,13 @@ public final class Review implements AutoCloseable {
             return;
         }
         if (args.length == 0 || args[0].equals("--help")) {
-            System.out.println("Usage: java -jar dupelens-review.jar <directory> [--exclude <folder>]...\nUse --version to print the build version without starting a browser session.\nA folder name matches at any depth; a relative path matches from the scan root. No folders are excluded by default.\nStarts a local browser session. Nothing is moved until you select files and confirm.");
+            System.out.println("Usage: java -jar dupelens-review.jar <directory> [--exclude <folder>]... [--exclude-glob <pattern>]...\nUse --version to print the build version without starting a browser session.\nA folder name matches at any depth; a relative path matches from the scan root. Globs match files and folders from the root using /, *, ? and **. Nothing is excluded by default.\nStarts a local browser session. Nothing is moved until you select files and confirm.");
             return;
         }
         try {
             Main.Options options = Main.options(args, false);
             System.out.println("Scanning " + options.directory().toAbsolutePath() + " …");
-            Main.Scan scan = Main.scan(options.directory(), options.exclusions());
+            Main.Scan scan = Main.scan(options.directory(), options.exclusions(), options.globs());
             Review review = new Review(scan, new SystemTrash());
             Runtime.getRuntime().addShutdownHook(new Thread(review::close));
             System.out.println("Open this private local session: " + review.uri());

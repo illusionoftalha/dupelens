@@ -14,26 +14,28 @@ public final class Main {
     }
     public record Scan(List<Group> groups, List<String> warnings, long files) {}
 
-    record Options(Path directory, Path report, List<Path> exclusions) {}
+    record Options(Path directory, Path report, List<Path> exclusions, List<Glob> globs) {}
 
     static Options options(String[] args, boolean allowReport) {
         if (args.length == 0 || args[0].startsWith("--"))
             throw new IllegalArgumentException("Expected a directory before options");
         Path report = null;
         List<Path> exclusions = new ArrayList<>();
+        List<Glob> globs = new ArrayList<>();
         for (int i = 1; i < args.length; i++) {
             String option = args[i];
-            if ((!option.equals("--exclude") && !(allowReport && option.equals("--html")))
+            if ((!option.equals("--exclude") && !option.equals("--exclude-glob") && !(allowReport && option.equals("--html")))
                     || i + 1 == args.length || args[i + 1].startsWith("--"))
-                throw new IllegalArgumentException("Expected --exclude <folder>" + (allowReport ? " or --html <new-report.html>" : ""));
+                throw new IllegalArgumentException("Expected --exclude <folder> or --exclude-glob <pattern>" + (allowReport ? " or --html <new-report.html>" : ""));
             String value = args[++i];
             if (option.equals("--exclude")) exclusions.add(exclusion(value));
+            else if (option.equals("--exclude-glob")) globs.add(new Glob(value));
             else {
                 if (report != null) throw new IllegalArgumentException("--html may only be used once");
                 report = Path.of(value);
             }
         }
-        return new Options(Path.of(args[0]), report, List.copyOf(exclusions));
+        return new Options(Path.of(args[0]), report, List.copyOf(exclusions), List.copyOf(globs));
     }
 
     private static Path exclusion(String value) {
@@ -49,6 +51,62 @@ public final class Main {
         return Path.of(portable).normalize();
     }
 
+    /** Case-sensitive, root-relative patterns independent of the host filesystem. */
+    static final class Glob {
+        private final String[] parts;
+
+        Glob(String pattern) {
+            parts = pattern.split("/", -1);
+            if (pattern.isBlank() || pattern.contains("\\") || pattern.contains(":"))
+                throw new IllegalArgumentException("Expected a relative glob with / separators: " + pattern);
+            for (String part : parts) {
+                if (part.isEmpty() || part.equals(".") || part.equals("..")
+                        || (part.contains("**") && !part.equals("**")))
+                    throw new IllegalArgumentException("Invalid glob segment in " + pattern
+                            + " (use ** only as a whole segment)");
+            }
+        }
+
+        boolean matches(Path relative) {
+            // Try ** as zero components, then extend the most recent ** on a mismatch.
+            int i = 0, j = 0, star = -1, retry = 0;
+            while (j < relative.getNameCount()) {
+                if (i < parts.length && parts[i].equals("**")) {
+                    star = i++;
+                    retry = j;
+                } else if (i < parts.length && matchesName(parts[i], relative.getName(j).toString())) {
+                    i++;
+                    j++;
+                } else if (star >= 0) {
+                    i = star + 1;
+                    j = ++retry;
+                } else return false;
+            }
+            while (i < parts.length && parts[i].equals("**")) i++;
+            return i == parts.length;
+        }
+
+        private static boolean matchesName(String pattern, String name) {
+            if (pattern.indexOf('*') < 0 && pattern.indexOf('?') < 0) return pattern.equals(name);
+            // Track matched prefixes so repeated wildcards cannot cause recursive backtracking.
+            int[] chars = name.codePoints().toArray();
+            boolean[] matched = new boolean[chars.length + 1];
+            matched[0] = true;
+            for (int i = 0; i < pattern.length();) {
+                int c = pattern.codePointAt(i);
+                i += Character.charCount(c);
+                if (c == '*') {
+                    for (int j = 1; j <= chars.length; j++) matched[j] |= matched[j - 1];
+                } else {
+                    for (int j = chars.length; j > 0; j--)
+                        matched[j] = matched[j - 1] && (c == '?' || c == chars[j - 1]);
+                    matched[0] = false;
+                }
+            }
+            return matched[chars.length];
+        }
+    }
+
     static String version() {
         String version = Main.class.getPackage().getImplementationVersion();
         return "DupeLens " + (version == null ? "development" : version);
@@ -60,12 +118,12 @@ public final class Main {
             return;
         }
         if (args.length == 0 || args[0].equals("--help")) {
-            System.out.println("DupeLens — find duplicate files, change nothing.\nUsage: java -jar dupelens.jar <directory> [--exclude <folder>]... [--html <report.html>]\nUse --version to print the build version without scanning.\nA folder name matches at any depth; a relative path matches from the scan root. No folders are excluded by default.");
+            System.out.println("DupeLens — find duplicate files, change nothing.\nUsage: java -jar dupelens.jar <directory> [--exclude <folder>]... [--exclude-glob <pattern>]... [--html <report.html>]\nUse --version to print the build version without scanning.\nA folder name matches at any depth; a relative path matches from the scan root. Globs match files and folders from the root using /, *, ? and **. Nothing is excluded by default.");
             return;
         }
         try {
             Options options = options(args, true);
-            Scan scan = scan(options.directory(), options.exclusions());
+            Scan scan = scan(options.directory(), options.exclusions(), options.globs());
             long bytes = scan.groups.stream().mapToLong(Group::reclaimable).sum();
             System.out.printf("Scanned %d files | %d duplicate groups | %,d redundant bytes%n", scan.files, scan.groups.size(), bytes);
             for (Group group : scan.groups) {
@@ -90,6 +148,10 @@ public final class Main {
     }
 
     public static Scan scan(Path root, List<Path> excludedFolders) throws IOException {
+        return scan(root, excludedFolders, List.of());
+    }
+
+    static Scan scan(Path root, List<Path> excludedFolders, List<Glob> globs) throws IOException {
         root = root.toAbsolutePath().normalize();
         final Path scanRoot = root;
         final List<Path> exclusions = excludedFolders.stream().map(p -> exclusion(p.toString())).toList();
@@ -99,7 +161,7 @@ public final class Main {
         List<String> warnings = new ArrayList<>();
         Set<Object> identities = new HashSet<>();
         long[] count = {0};
-        Files.walkFileTree(root, scanVisitor(scanRoot, exclusions, sizes, warnings, identities, count));
+        Files.walkFileTree(root, scanVisitor(scanRoot, exclusions, globs, sizes, warnings, identities, count));
         List<Group> groups = new ArrayList<>();
         for (var bucket : sizes.entrySet()) {
             if (bucket.getValue().size() < 2) continue;
@@ -132,12 +194,14 @@ public final class Main {
     }
 
     /** The walker, kept separate so a directory-iteration failure can be tested without a broken filesystem. */
-    static FileVisitor<Path> scanVisitor(Path scanRoot, List<Path> exclusions, Map<Long, List<Path>> sizes,
+    static FileVisitor<Path> scanVisitor(Path scanRoot, List<Path> exclusions, List<Glob> globs,
+            Map<Long, List<Path>> sizes,
             List<String> warnings, Set<Object> identities, long[] count) {
         return new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs) {
                 if (!directory.equals(scanRoot)) {
                     Path relative = scanRoot.relativize(directory);
+                    if (matchesGlob(relative)) return FileVisitResult.SKIP_SUBTREE;
                     for (Path excluded : exclusions) {
                         if (excluded.getNameCount() == 1 ? directory.getFileName().equals(excluded) : relative.equals(excluded))
                             return FileVisitResult.SKIP_SUBTREE;
@@ -145,8 +209,13 @@ public final class Main {
                 }
                 return FileVisitResult.CONTINUE;
             }
+            private boolean matchesGlob(Path relative) {
+                for (Glob glob : globs) if (glob.matches(relative)) return true;
+                return false;
+            }
             @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) {
                 if (attrs.isRegularFile()) {
+                    if (!globs.isEmpty() && matchesGlob(scanRoot.relativize(path))) return FileVisitResult.CONTINUE;
                     count[0]++;
                     // Hard links already share storage; don't count them twice where file keys exist.
                     if (attrs.fileKey() != null && !identities.add(attrs.fileKey())) return FileVisitResult.CONTINUE;
